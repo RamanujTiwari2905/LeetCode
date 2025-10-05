@@ -1,0 +1,168 @@
+const Problem = require('../models/problem');
+const Submission = require('../models/submission');
+const User = require('../models/user')
+const {getLanguageById,submitBatch, submitToken} = require('../utils/ProblemUtility')
+const SubmitCode = async (req,res)=>{
+
+    try{
+        const userId = req.result._id;
+        const problemId = req.params.id;
+        let {code,language} = req.body;
+
+        if(!userId||!problemId||!code||!language)
+            return res.status(400).send("Some Field is Missing");
+
+        if(language==='cpp')
+            language='c++'
+
+        const problem = await Problem.findById(problemId);
+
+        const submittedResult = await Submission.create({
+            userId,
+            problemId,
+            code,
+            language,
+            status:'pending',
+            testCasesTotal:problem.hiddenTestCases.length
+        })
+
+        const languageId = getLanguageById(language);
+
+        const submissions = problem.hiddenTestCases.map((testcases)=>({
+                source_code:code,
+                language_id:languageId,
+                stdin:testcases.input,
+                expected_output:testcases.output
+            }));
+        const submitResult = await submitBatch(submissions);
+        const resultToken = submitResult.map((value)=>value.token);
+        const testResult = await submitToken(resultToken);
+
+        let testCasesPassed = 0;
+        let runtime = 0;
+        let memory = 0;
+        let status = 'accepted';
+        let errorMessage = null;
+
+        for(const test of testResult){
+            if(test.status_id==3){
+                testCasesPassed++;
+                runtime = runtime+parseFloat(test.time);
+                memory = Math.max(memory,test.memory);
+            }
+            else{
+                if(test.status_id==4){
+                    status = 'error';
+                    errorMessage = test.stderr;
+                }
+                else{
+                    status = 'wrong'
+                    errorMessage = test.stderr;
+                }
+            }
+        }
+
+        submittedResult.status = status;
+        submittedResult.testCasesPassed = testCasesPassed;
+        submittedResult.errorMessage = errorMessage;
+        submittedResult.runtime = runtime;
+        submittedResult.memory = memory;
+
+        await submittedResult.save();
+
+        // if(!req.result.problemSolved.includes(problemId)){
+        //     req.result.problemSolved.push(problemId);
+        //     await req.result.save();
+        // }
+        await User.updateOne(
+        { _id: req.result._id },
+        { $addToSet: { problemSolved: problemId } } // ✅ only adds if not already present
+        );
+
+
+        const accepted = (status == 'accepted');
+        res.status(201).json({
+        _id: submittedResult._id,
+        accepted: status === 'accepted',
+        code: submittedResult.code,
+        language: submittedResult.language,
+        passedTestCases: submittedResult.testCasesPassed,
+        totalTestCases: submittedResult.testCasesTotal,
+        runtime: submittedResult.runtime,
+        memory: submittedResult.memory,
+        error: submittedResult.errorMessage,
+        createdAt: submittedResult.createdAt,
+});
+
+    }
+    catch (err) {
+        console.error('❌ SubmitCode Error:', err.stack || err.message || err);
+        res.status(500).send("Internal Server Error: " + err.message);
+    }
+
+}
+
+const RunCode = async (req,res)=>{
+    try{
+        const userId = req.result._id;
+        const problemId = req.params.id;
+        let {code,language} = req.body;
+
+        if(!userId||!problemId||!code||!language)
+            return res.status(400).send("Some Field is Missing");
+
+        const problem = await Problem.findById(problemId);
+        if(language==='cpp')
+            language='c++'
+
+        const languageId = getLanguageById(language);
+
+        const submissions = problem.visibleTestCases.map((testcases)=>({
+                source_code:code,
+                language_id:languageId,
+                stdin:testcases.input,
+                expected_output:testcases.output
+            }));
+        const submitResult = await submitBatch(submissions);
+        const resultToken = submitResult.map((value)=>value.token);
+        const testResult = await submitToken(resultToken);
+
+        let testCasesPassed = 0;
+        let runtime = 0;
+        let memory = 0;
+        let status = true;
+        let errorMessage = null;
+
+        for(const test of testResult){
+            if(test.status_id==3){
+                testCasesPassed++;
+                runtime = runtime+parseFloat(test.time)
+                memory = Math.max(memory,test.memory);
+            }else{
+                if(test.status_id==4){
+                    status = false
+                errorMessage = test.stderr
+            }
+            else{
+                status = false
+                errorMessage = test.stderr
+            }
+            }
+        }
+
+   
+  
+        res.status(201).json({
+        success:status,
+        testCases: testResult,
+        runtime,
+        memory
+        });
+    }
+    catch(err){
+        res.status(500).send("Internal Server Error "+err);
+    }
+}
+
+
+module.exports = {SubmitCode, RunCode};
